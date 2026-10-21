@@ -1,0 +1,24 @@
+[package]
+name = "gear-manager"
+version = "2.0.0"
+edition = "2021"
+authors = ["jomi"]
+description = "Ultra-lightweight unified desk setup controller for Logitech G515, Razer DeathAdder V3, Razer BlackShark V2"
+
+[dependencies]
+ksni = { version = "0.3.7", features = ["blocking"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+libc = "0.2"
+glob = "0.3"
+
+[[bin]]
+name = "gear-manager"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,30 @@
+# Regole udev per Gear Manager (Logitech e Razer)
+# Permette il controllo delle periferiche e la lettura della batteria senza bisogno di sudo
+
+# ==============================================================================
+# Logitech Gaming Peripherals (Logitech G515 TKL Lightspeed)
+# ==============================================================================
+# Connessione diretta via cavo USB (PID c355)
+KERNEL=="hidraw*", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c355", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# Connessione wireless via ricevitore Lightspeed (PID c547 / 40b4)
+KERNEL=="hidraw*", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c547", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="hidraw*", KERNELS=="*:046D:40B4.*", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="hidraw*", KERNELS=="*:046D:C355.*", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="40b4", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# ==============================================================================
+# Razer Gaming Peripherals (DeathAdder V3 HyperSpeed & BlackShark V2 HyperSpeed)
+# ==============================================================================
+# Razer DeathAdder V3 HyperSpeed (Wired c004 / Wireless c005)
+KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="00c4", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="00c5", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# Razer BlackShark V2 HyperSpeed (Dongle 2.4G 0565 / Cable 0566 / Pro 0555 / 0556)
+KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0565", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0566", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0555", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0556", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# Match generale per dispositivi HID Razer in modalità plugdev / uaccess
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", MODE="0660", GROUP="plugdev", TAG+="uaccess"

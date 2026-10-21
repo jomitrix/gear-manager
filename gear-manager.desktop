@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Gear Manager
+Comment=Gestione unificata periferiche (Logitech G515, Razer DeathAdder V3, Razer BlackShark V2)
+GenericName=Unified Desk Setup Manager
+Exec=gear-gui
+Icon=gear-manager
+Terminal=false
+Type=Application
+Categories=Utility;Settings;HardwareSettings;
+Keywords=Logitech;G515;Razer;DeathAdder;BlackShark;RGB;Battery;Keyboard;Mouse;Headset;
+StartupNotify=true
