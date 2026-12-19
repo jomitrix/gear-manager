@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 pub struct GearTray {
     pub summary: SystemSummary,
+    pub profiles: Vec<String>,
+    pub active_profile: Option<String>,
     pub mgr: Arc<Mutex<DeviceManager>>,
 }
 
@@ -74,6 +76,53 @@ impl Tray for GearTray {
             }
         }
 
+        if !self.profiles.is_empty() {
+            items.push(MenuItem::Separator);
+
+            let mut prof_items: Vec<MenuItem<Self>> = Vec::new();
+            for pname in &self.profiles {
+                let is_active = self.active_profile.as_deref() == Some(pname.as_str());
+                let label = if is_active {
+                    format!("✓ {pname}")
+                } else {
+                    format!("   {pname}")
+                };
+                let mgr_prof = Arc::clone(&self.mgr);
+                let target_name = pname.clone();
+                prof_items.push(
+                    StandardItem {
+                        label,
+                        activate: Box::new(move |this: &mut Self| {
+                            if let Ok(mut m) = mgr_prof.lock() {
+                                if m.apply_profile(&target_name).is_ok() {
+                                    this.summary = m.get_summary();
+                                    this.profiles = m
+                                        .config
+                                        .profiles
+                                        .iter()
+                                        .map(|p| p.name.clone())
+                                        .collect();
+                                    this.active_profile = m.config.active_profile.clone();
+                                }
+                            }
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+
+            items.push(
+                SubMenu {
+                    label: "🎨 Profili Rapidi".into(),
+                    icon_name: "preferences-desktop-theme".into(),
+                    submenu: prof_items,
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+
         items.push(MenuItem::Separator);
 
         items.push(
@@ -96,7 +145,15 @@ impl Tray for GearTray {
                 activate: Box::new(move |this: &mut Self| {
                     if let Ok(mut m) = mgr_refresh.lock() {
                         m.refresh_all();
+                        m.check_low_battery_notifications();
                         this.summary = m.get_summary();
+                        this.profiles = m
+                            .config
+                            .profiles
+                            .iter()
+                            .map(|p| p.name.clone())
+                            .collect();
+                        this.active_profile = m.config.active_profile.clone();
                     }
                 }),
                 ..Default::default()

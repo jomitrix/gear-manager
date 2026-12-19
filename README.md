@@ -1,200 +1,120 @@
 # ⚡ Gear Manager — Unified Desk Setup Controller
 
-**Gear Manager** è un'applicazione moderna, unificata e leggera per **Arch Linux** (e distribuzioni Linux compatibili) progettata per gestire completamente l'intero setup di periferiche da scrivania:
+**Gear Manager** è un'applicazione moderna, unificata e ultra-leggera per **Arch Linux** (e distribuzioni Linux compatibili) progettata per gestire completamente l'intero setup di periferiche da scrivania:
 
-1. ⌨️ **Tastiera:** Logitech G515 TKL Lightspeed (Illuminazione RGB, luminosità, bypass blocco onboard, batteria).
-2. 🖱️ **Mouse:** Razer DeathAdder V3 HyperSpeed (Batteria in tempo reale, DPI, frequenza di polling via OpenRazer / sysfs).
-3. 🎧 **Cuffie:** Razer BlackShark V2 HyperSpeed (Batteria via protocollo Razer PA, integrazione audio PipeWire).
+1. ⌨️ **Tastiera:** Logitech G515 TKL Lightspeed (illuminazione RGB firmware e motore per-tasto `0x8081` a 24 FPS, batteria, risveglio automatico).
+2. 🖱️ **Mouse:** Razer DeathAdder V3 HyperSpeed (batteria e stato di ricarica in tempo reale, DPI, frequenza di polling via OpenRazer / sysfs / D-Bus).
+3. 🎧 **Cuffie:** Razer BlackShark V2 HyperSpeed (batteria e stato di ricarica via protocollo nativo Razer 2.4G / USB-C, integrazione volume/mic PipeWire).
 
-L'applicazione è progettata secondo un'architettura **ultra-leggera e modulare**:
-- 🦀 **`gear-daemon` (Rust Nativo):** Demone di background e vassoio di sistema (StatusNotifierItem su D-Bus). Consuma solo **~4-6 MB di RAM** (riduzione del 95% rispetto a PyQt6) e 0.0% di CPU. Monitora le periferiche, aggiorna il tooltip al passaggio del mouse e ripristina automaticamente i LED della G515 al risveglio dallo standby.
-- ⚡ **`gear-ctl` (Rust Nativo):** CLI ultra-rapida per interrogare lo stato, la batteria (anche JSON per Waybar/Polybar) e modificare al volo colori, effetti e DPI.
-- 🖥️ **`gear-gui` (PyQt6 su richiesta):** Interfaccia grafica completa che si apre su richiesta (o con un clic sulla tray icon) e, una volta chiusa, termina liberando completamente tutta la memoria Python.
+L'applicazione utilizza un'architettura **100% client/server IPC**:
+- 🦀 **`gear-daemon` (Rust Nativo):** Unico proprietario dell'hardware (`hidraw`, OpenRazer, PipeWire), vassoio di sistema nativo (StatusNotifierItem su D-Bus), motore LED per-tasto, profili rapidi e notifiche desktop batteria scarica. Consuma **~4–6 MB di RAM** e **0% CPU** a riposo.
+- ⚡ **`gear-ctl` (Rust Nativo):** CLI istantanea per interrogare stato e batteria (anche JSON per Waybar/Polybar), cambiare profili, effetti RGB e DPI.
+- 🖥️ **`gear-gui` (PyQt6 Pure IPC Client):** Interfaccia grafica nativa che parla esclusivamente con `gear-daemon` via Unix socket (zero conflitti `hidraw`), adattandosi al tema di sistema e liberando tutta la memoria Python alla chiusura.
 
 ---
 
 ## 🌟 Caratteristiche Principali
 
-### 🔋 Monitoraggio Unificato della Batteria
-- **Tooltip Istantaneo nel Vassoio di Sistema (System Tray):**
-  Basta **passare il cursore del mouse sopra l'icona nel vassoio di sistema** per visualizzare immediatamente lo stato e la percentuale di carica di tutte le periferiche gestite:
-  ```text
-  ⚡ Gear Manager — Stato Periferiche
-  ─────────────────────────────────
-  ⌨️ G515 TKL Lightspeed  15% (In uso)
-  🖱️ DeathAdder V3 HyperSpeed  88% (In uso)
-  🎧 BlackShark V2 HyperSpeed  -- (Standby)
-  ─────────────────────────────────
-  Clicca per aprire il pannello di controllo
-  ```
-- **Selettore Periferiche Gestite:** Scegli direttamente con comode caselle di spunta `[✓]` dall'elenco quali periferiche vuoi gestire e monitorare nel tray.
+### 🔋 Monitoraggio Batteria & Notifiche Desktop
+- **Tooltip Istantaneo nel Vassoio di Sistema (System Tray):** Passando il cursore sopra l'icona nel tray vengono mostrati profilo attivo e percentuale esatta di batteria di tutte le periferiche gestite.
+- **Notifiche Batteria Scarica:** Avviso desktop automatico (via `notify-send` / D-Bus `org.freedesktop.Notifications`) una sola volta quando una periferica scende sotto la soglia configurabile (default **20%**), con isteresi automatica (+5% o messa in carica) per evitare spam.
+- **Selettore Periferiche Gestite:** Scegli con le caselle `[✓]` quali periferiche monitorare.
+
+### 🎨 Profili Rapidi (Tastiera + Mouse)
+- Profili preconfigurati pronti all'uso (**Giorno (Reattivo)**, **Gaming (Ripple)**, **Lavoro (Statico)**, **Notte (LED Off)**) più salvataggio, modifica ed eliminazione di profili personalizzati.
+- Cambio profilo con **1 clic** dal sottomenu **🎨 Profili Rapidi** del System Tray, dalla barra in cima alla GUI o da CLI (`gear-ctl profile apply ...`).
 
 ### ⌨️ Logitech G515 TKL Lightspeed
-- Regolazione luminosità (0 - 100%) con preset rapidi.
-- Effetti RGB: Statico, Respiro (Breathing), Ciclo spettro, Onda (Wave con direzione configurabile), Spento.
-- Tavolozza rapida di colori e selettore cromatico RGB esadecimale.
-- **Simulatore visivo TKL:** Anteprima in tempo reale dell'illuminazione della tastiera nell'interfaccia.
-- **Bypass blocco memoria onboard:** Disabilita automaticamente l'override del firmware per mantenere i colori personalizzati anche dopo la pressione dei tasti o lo standby.
+- **Motore Per-Tasto Lossless (`0x8081` @ 24 FPS, gamma 2.2):**
+  - **Reattivo (Echo Press):** Colore base + colore al tocco con controllo indipendente di **Dissolvenza Entrata (ms)**, **Permanenza (ms)**, **Dissolvenza Uscita (ms)**, preset rapidi (*Scattante*, *Bilanciata*, *Morbida*) e luminosità separata per base (`0–100%`, supporta sfondo spento!) e tocco (`1–100%`).
+  - **Reattivo Arcobaleno:** Ogni pressione accende il tasto con un colore diverso lungo lo spettro cromatico (angolo aureo).
+  - **Ripple (Onda al Tocco):** Onda circolare espansiva calcolata sulle coordinate fisiche dei tasti della G515 TKL.
+  - **Heatmap (Mappa Termica):** Gradiente termico (ciano → verde → giallo → rosso) in base alla frequenza di digitazione, con velocità di raffreddamento regolabile.
+- **Effetti Firmware (`0x8071`):** Statico, Respiro (Breathing), Ciclo Colori (Rainbow), Onda (Wave con velocità e direzione) e Spento.
+- **Ripristino Automatico:** Riapplica automaticamente l'effetto salvato quando la tastiera si risveglia dallo standby.
 
 ### 🖱️ Razer DeathAdder V3 HyperSpeed
-- Lettura percentuale della batteria e stato di ricarica tramite demone OpenRazer o driver sysfs.
-- Regolazione DPI dinamica (100 - 26.000 DPI con preset rapidi a 400, 800, 1600, 3200, 6400).
-- Configurazione frequenza di polling (125 Hz, 500 Hz, 1000 Hz).
+- Lettura percentuale batteria e stato di ricarica tramite OpenRazer sysfs / D-Bus.
+- Regolazione DPI dinamica (100 – 26.000 DPI con preset rapidi `600`, `800`, `1000`, `1200`, `1600` DPI) e frequenza di polling (`125`, `500`, `1000` Hz).
 
 ### 🎧 Razer BlackShark V2 HyperSpeed
-- Supporto al protocollo vendor Razer PA (`Usage Page 0xFF14`, Report ID `0x02`, 64 byte) per leggere il livello di carica wireless del dongle 2.4 GHz.
-- Integrazione con lo stack audio **PipeWire / WirePlumber**: monitoraggio volume e stato microfono, con pulsante rapido per aprire il mixer di sistema (`pavucontrol` / impostazioni audio KDE).
+- Lettura affidabile della percentuale di batteria e stato di ricarica tramite protocollo HID vendor Razer MediaTek (`Usage Page 0xFF14`, Report ID `0x02`, supporto dongle 2.4G `1532:0565` e USB-C `1532:056E`).
+- Integrazione **PipeWire / WirePlumber** con stato volume/microfono e pulsante rapido per aprire il mixer di sistema.
 
 ---
 
 ## 🚀 Installazione su Arch Linux
 
-### Metodo 1: Pacchetto Arch Linux (`PKGBUILD`) — Consigliato
-
-Dalla cartella del repository:
+### Pacchetto Arch Linux (`PKGBUILD`) — Consigliato
 
 ```bash
 makepkg -si
 ```
 
-Questo comando:
-1. Compila e installa `gear-manager` nel sistema.
-2. Fornisce e sostituisce retrocompatibilmente `g515-manager`.
-3. Installa gli eseguibili nativi in Rust `/usr/bin/gear-daemon`, `/usr/bin/gear-ctl`, `/usr/bin/g515-ctl` e l'interfaccia `/usr/bin/gear-gui` (`/usr/bin/g515-gui`).
-4. Installa le regole udev in `/usr/lib/udev/rules.d/70-gear-manager.rules`.
-5. Installa l'icona e il file `.desktop` nel launcher di sistema.
+Dopo l'installazione, abilita il servizio utente `systemd` per avviare e supervisionare `gear-daemon` automaticamente:
 
-### Metodo 2: Esecuzione Diretta da Sorgente (Sviluppo)
-
-1. Installa le dipendenze richieste:
-   ```bash
-   sudo pacman -S python python-pyqt6
-   # Opzionali per funzionalità mouse avanzate:
-   sudo pacman -S openrazer-daemon python-openrazer
-   ```
-2. Installa le regole udev:
-   ```bash
-   ./install-udev.sh
-   ```
-3. Avvia l'interfaccia grafica:
-   ```bash
-   python3 -m gear_manager.gui
-   ```
-   Oppure usa la CLI:
-   ```bash
-   python3 -m gear_manager.cli status
-   ```
-
----
-
-## 🔒 Regole udev (Accesso Senza Sudo)
-
-Per consentire al proprio utente di accedere ai nodi USB/HID (`/dev/hidraw*`) di tastiera, mouse e cuffie senza privilegi di root, Gear Manager include la regola `70-gear-manager.rules`.
-
-Per installarla:
 ```bash
-gear-ctl permissions --install
+systemctl --user daemon-reload
+systemctl --user enable --now gear-daemon.service
 ```
-oppure esegui lo script:
-```bash
-./install-udev.sh
-```
+
+> **Nota udev:** Se in passato avevi copiato manualmente `/etc/udev/rules.d/70-gear-manager.rules`, rimuovila così viene usata la regola aggiornata del pacchetto (`/usr/lib/udev/rules.d/70-gear-manager.rules`):
+> ```bash
+> sudo rm -f /etc/udev/rules.d/70-gear-manager.rules && sudo udevadm control --reload-rules && sudo udevadm trigger
+> ```
 
 ---
 
 ## 💻 Utilizzo da Riga di Comando (`gear-ctl`)
 
-### 1. Stato Completo del Setup
+### Stato, Batteria e Waybar
 ```bash
 gear-ctl status
-```
-Mostra un report dettagliato per ciascuna periferica (tipo, stato di connessione, percentuale di batteria, DPI, polling rate, volume audio).
-
-### 2. Monitoraggio Batteria Rapido
-```bash
 gear-ctl battery
-```
-Output sintetico:
-```text
-⌨️ G515 TKL Lightspeed: 15% (In uso) | 🖱️ DeathAdder V3 HyperSpeed: 88% (In uso) | 🎧 BlackShark V2 HyperSpeed: 100% (In uso)
-```
-
-### 3. Output JSON per Waybar / Polybar
-```bash
 gear-ctl battery --json
-```
-Esempio di configurazione modulo Waybar (`~/.config/waybar/config`):
-```json
-"custom/gear_battery": {
-    "exec": "gear-ctl battery --json",
-    "return-type": "json",
-    "format": "{}",
-    "format-text": "{tray_text}",
-    "tooltip-format": "{tooltip}",
-    "interval": 30
-}
-```
-
-### 4. Selezione Periferiche Gestite
-```bash
-# Elenca periferiche e stato di gestione
 gear-ctl list
-
-# Disabilita il monitoraggio di una periferica
-gear-ctl manage razer_blackshark off
-
-# Riabilita il monitoraggio
-gear-ctl manage razer_blackshark on
+gear-ctl manage razer_blackshark on|off
 ```
 
-### 5. Controlli Tastiera Logitech G515
+### Profili Rapidi
 ```bash
-# Imposta colore statico cyan Logitech
-gear-ctl keyboard color "#00B8FC"
+gear-ctl profile list
+gear-ctl profile apply "Gaming (Ripple)"
+gear-ctl profile save "Mio Setup"
+gear-ctl profile delete "Mio Setup"
+```
 
-# Imposta colore rosso al 70% di luminosità
-gear-ctl keyboard color red -b 70
+### Tastiera Logitech G515
+```bash
+# Colore statico
+gear-ctl keyboard color "#00B8FC" -b 80
 
-# Effetto respiro a velocità 8
+# Effetto Reattivo con dissolvenze personalizzate e sfondo scuro (0%)
+gear-ctl keyboard effect reactive -c "#00B8FC" -r "#FF8800" -b 0 -rb 100 --fade-in 120 --duration 300 --fade-out 500
+
+# Effetto Reattivo Arcobaleno / Ripple / Heatmap
+gear-ctl keyboard effect reactive_rainbow -c "#001122" -b 30 -rb 100
+gear-ctl keyboard effect ripple -c "#1A0033" -r "#FF0055" -b 50 -rb 100 -s 7
+gear-ctl keyboard effect heatmap -c "#000000" -b 0 -rb 100 -s 4
+
+# Effetti firmware
 gear-ctl keyboard effect breathe -c "#FF0055" -s 8
-
-# Effetto onda da sinistra a destra
-gear-ctl keyboard effect wave --direction left-to-right
-
-# Spegni i LED della tastiera
+gear-ctl keyboard effect wave --direction left-to-right -s 6
 gear-ctl keyboard off
 ```
 
-### 6. Controlli Mouse Razer DeathAdder V3
+### Mouse Razer DeathAdder V3
 ```bash
-# Imposta risoluzione DPI a 1600
-gear-ctl mouse --dpi 1600
-
-# Imposta polling rate a 1000 Hz
-gear-ctl mouse --poll 1000
-```
-
----
-
-## 🔄 Retrocompatibilità
-
-Tutti i comandi legacy di `g515-ctl` e `g515-gui` continuano a funzionare normalmente tramite alias automatici per garantire la continuità d'uso:
-```bash
-g515-ctl status
-g515-ctl color "#00B8FC"
-g515-gui
+gear-ctl mouse dpi 1000
+gear-ctl mouse pollrate 1000
 ```
 
 ---
 
 ## 📁 File di Configurazione
 
-I profili e le preferenze delle periferiche sono salvati in formato JSON:
-- Percorso: `~/.config/gear-manager/config.json`
-- Le configurazioni precedenti in `~/.config/g515-manager/config.json` vengono migrate automaticamente al primo avvio.
-
----
+Configurazione e profili sono salvati in `~/.config/gear-manager/config.json`.
 
 ## 📄 Licenza
 
-Distribuito sotto licenza **MIT**. Consulta il file `LICENSE` per maggiori dettagli.
+Distribuito sotto licenza **MIT**. Consulta [LICENSE](LICENSE).

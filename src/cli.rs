@@ -1,3 +1,4 @@
+use crate::devices::per_key_effects::is_per_key_effect;
 use crate::devices::DeviceManager;
 use crate::ipc::{handle_request, send_request};
 use crate::models::{IpcRequest, IpcResponse, SystemSummary};
@@ -41,7 +42,33 @@ pub fn execute_request(req: IpcRequest) -> IpcResponse {
         return resp;
     }
 
-    // 2. Fallback: run locally directly on hardware
+    // 2. If a per-key effect or profile is requested and daemon is not running, start gear-daemon
+    //    in the background so the per-key reactive loop stays alive after gear-ctl exits.
+    let needs_daemon = match &req {
+        IpcRequest::KeyboardEffect { effect, .. } => is_per_key_effect(effect),
+        IpcRequest::ApplyProfile { .. } => true,
+        _ => false,
+    };
+
+    if needs_daemon {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = Command::new(&exe)
+                .arg("daemon")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+
+            for _ in 0..25 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if let Ok(resp) = send_request(&req) {
+                    return resp;
+                }
+            }
+        }
+    }
+
+    // 3. Fallback: run locally directly on hardware
     let mut mgr = DeviceManager::new();
     handle_request(req, &mut mgr)
 }
@@ -102,6 +129,9 @@ pub fn run_cli(args: &[String]) {
         "mouse" => {
             handle_mouse_subcmd(&args[1..]);
         }
+        "profile" | "profiles" => {
+            handle_profile_subcmd(&args[1..]);
+        }
         "reload" => {
             let resp = execute_request(IpcRequest::ReloadConfig);
             println!("{}", resp.message);
@@ -109,7 +139,7 @@ pub fn run_cli(args: &[String]) {
         "permissions" => {
             handle_permissions(&args[1..]);
         }
-        // Legacy shortcuts for g515-ctl
+        // Direct shortcuts for keyboard
         "color" => {
             let mut sub = vec!["color".to_string()];
             sub.extend_from_slice(&args[1..]);
@@ -130,6 +160,65 @@ pub fn run_cli(args: &[String]) {
     }
 }
 
+fn handle_profile_subcmd(args: &[String]) {
+    if args.is_empty() || args[0] == "list" {
+        let resp = execute_request(IpcRequest::GetConfig);
+        if let Some(cfg) = resp.config {
+            println!("🎨 Profili configurati:");
+            for p in &cfg.profiles {
+                let mark = if cfg.active_profile.as_deref() == Some(p.name.as_str()) {
+                    "✓"
+                } else {
+                    " "
+                };
+                println!(
+                    "  [{mark}] {}  —  G515: {} ({}, {}%) | Mouse: {} DPI @ {} Hz",
+                    p.name, p.g515.effect, p.g515.color, p.g515.brightness, p.deathadder.dpi, p.deathadder.poll_rate
+                );
+            }
+            println!("\nUso: gear-ctl profile [list|apply <nome>|save <nome>|delete <nome>]");
+        } else {
+            println!("{}", resp.message);
+        }
+        return;
+    }
+
+    let action = args[0].as_str();
+    let name = args[1..].join(" ").trim().to_string();
+    match action {
+        "apply" | "load" | "use" => {
+            if name.is_empty() {
+                eprintln!("Uso: gear-ctl profile apply <nome>");
+                return;
+            }
+            let resp = execute_request(IpcRequest::ApplyProfile { name });
+            println!("🎨 {}", resp.message);
+        }
+        "save" | "add" => {
+            if name.is_empty() {
+                eprintln!("Uso: gear-ctl profile save <nome>");
+                return;
+            }
+            let resp = execute_request(IpcRequest::SaveProfile { name });
+            println!("💾 {}", resp.message);
+        }
+        "delete" | "rm" | "remove" => {
+            if name.is_empty() {
+                eprintln!("Uso: gear-ctl profile delete <nome>");
+                return;
+            }
+            let resp = execute_request(IpcRequest::DeleteProfile { name });
+            println!("🗑️ {}", resp.message);
+        }
+        _ => {
+            // Allow shorthand: `gear-ctl profile "<nome>"` -> apply
+            let full_name = args.join(" ");
+            let resp = execute_request(IpcRequest::ApplyProfile { name: full_name });
+            println!("🎨 {}", resp.message);
+        }
+    }
+}
+
 fn handle_keyboard_subcmd(args: &[String]) {
     if args.is_empty() {
         eprintln!("Uso: gear-ctl keyboard [color|brightness|effect|off] ...");
@@ -139,7 +228,7 @@ fn handle_keyboard_subcmd(args: &[String]) {
     match args[0].as_str() {
         "color" => {
             if args.len() < 2 {
-                eprintln!("Uso: gear-ctl keyboard color <#HEX|nome> [-b luminosità]");
+                eprintln!("Uso: gear-ctl keyboard color <#HEX> [-b luminosità]");
                 return;
             }
             let color = args[1].clone();
@@ -169,12 +258,19 @@ fn handle_keyboard_subcmd(args: &[String]) {
         }
         "effect" => {
             if args.len() < 2 {
-                eprintln!("Uso: gear-ctl keyboard effect <nome> [-c <col>] [-b <bri>] [-s <spd>] [-d <dir>]");
+                eprintln!("Uso: gear-ctl keyboard effect <static|reactive|reactive_rainbow|ripple|heatmap|breathe|cycle|wave|off> [opzioni]");
+                eprintln!("  Opzioni per-tasto: -c <colore_base> -r <colore_tocco> --fade-in <ms> --duration <ms> --fade-out <ms> -rb <lum_tocco>");
+                eprintln!("  Opzioni generali:  -b <luminosità_base> -s <velocità 1-10> -d <direzione>");
                 return;
             }
             let effect = args[1].clone();
             let mut color = None;
+            let mut reactive_color = None;
+            let mut reactive_duration_ms = None;
+            let mut reactive_fade_in_ms = None;
+            let mut reactive_fade_out_ms = None;
             let mut bri = None;
+            let mut react_bri = None;
             let mut spd = None;
             let mut dir = None;
 
@@ -185,8 +281,28 @@ fn handle_keyboard_subcmd(args: &[String]) {
                         color = Some(args[i + 1].clone());
                         i += 1;
                     }
+                    "-r" | "--reactive-color" | "--react" if i + 1 < args.len() => {
+                        reactive_color = Some(args[i + 1].clone());
+                        i += 1;
+                    }
+                    "--duration" | "--hold" | "-t" | "--time" if i + 1 < args.len() => {
+                        reactive_duration_ms = args[i + 1].parse::<u64>().ok();
+                        i += 1;
+                    }
+                    "--fade-in" | "--fi" if i + 1 < args.len() => {
+                        reactive_fade_in_ms = args[i + 1].parse::<u64>().ok();
+                        i += 1;
+                    }
+                    "--fade-out" | "--fo" if i + 1 < args.len() => {
+                        reactive_fade_out_ms = args[i + 1].parse::<u64>().ok();
+                        i += 1;
+                    }
                     "-b" | "--brightness" if i + 1 < args.len() => {
                         bri = args[i + 1].parse::<u8>().ok();
+                        i += 1;
+                    }
+                    "-rb" | "--reactive-brightness" if i + 1 < args.len() => {
+                        react_bri = args[i + 1].parse::<u8>().ok();
                         i += 1;
                     }
                     "-s" | "--speed" if i + 1 < args.len() => {
@@ -194,7 +310,11 @@ fn handle_keyboard_subcmd(args: &[String]) {
                         i += 1;
                     }
                     "-d" | "--direction" if i + 1 < args.len() => {
-                        dir = Some(args[i + 1].clone());
+                        if let Ok(ms) = args[i + 1].parse::<u64>() {
+                            reactive_duration_ms = Some(ms);
+                        } else {
+                            dir = Some(args[i + 1].clone());
+                        }
                         i += 1;
                     }
                     _ => {}
@@ -205,7 +325,12 @@ fn handle_keyboard_subcmd(args: &[String]) {
             let resp = execute_request(IpcRequest::KeyboardEffect {
                 effect,
                 color,
+                reactive_color,
+                reactive_duration_ms,
+                reactive_fade_in_ms,
+                reactive_fade_out_ms,
                 brightness: bri,
+                reactive_brightness: react_bri,
                 speed: spd,
                 direction: dir,
             });
@@ -268,29 +393,36 @@ fn handle_permissions(args: &[String]) {
         let dest = "/etc/udev/rules.d/70-gear-manager.rules";
         let status = Command::new("sudo")
             .args(["cp", src, dest])
-            .status();
-        if status.is_ok() {
-            let _ = Command::new("sudo").args(["udevadm", "control", "--reload-rules"]).status();
-            let _ = Command::new("sudo").args(["udevadm", "trigger"]).status();
-            println!("✅ Regole udev installate con successo!");
-        } else {
-            eprintln!("❌ Errore durante l'installazione delle regole udev.");
+            .status()
+            .or_else(|_| Command::new("pkexec").args(["cp", src, dest]).status());
+
+        if let Ok(s) = status {
+            if s.success() {
+                let _ = Command::new("sudo").args(["udevadm", "control", "--reload-rules"]).status();
+                let _ = Command::new("sudo").args(["udevadm", "trigger"]).status();
+                println!("✅ Regole udev installate e attivate con successo!");
+                return;
+            }
         }
+        eprintln!("❌ Errore durante l'installazione delle regole udev (richiesto sudo o pkexec).");
     } else {
         println!("Per installare le regole udev: gear-ctl permissions --install");
     }
 }
 
 fn print_help() {
-    println!("⚡ gear-ctl 2.0 — Gestore unificato periferiche");
+    println!("⚡ gear-ctl 2.1 — Gestore unificato periferiche");
     println!("Comandi:");
     println!("  status                      Mostra lo stato di tutte le periferiche");
     println!("  battery [--json]            Mostra la batteria di mouse, tastiera e cuffie");
     println!("  list                        Elenco delle periferiche gestibili");
     println!("  manage <id> <on|off>        Attiva/disattiva periferica");
-    println!("  keyboard effect <nome> ...  Configura effetto LED tastiera");
+    println!("  profile [list|apply|save|delete] <nome>");
+    println!("                              Gestisce e applica i profili rapidi");
+    println!("  keyboard effect <nome> ...  Effetti: static, reactive, reactive_rainbow, ripple,");
+    println!("                              heatmap, breathe, cycle, wave, off");
     println!("  keyboard color <#HEX>       Imposta colore statico G515");
-    println!("  keyboard brightness <0-100> Imposta luminosità G515");
+    println!("  keyboard brightness <0-100> Imposta luminosità base G515");
     println!("  keyboard off                Spegni LED tastiera G515");
     println!("  mouse dpi <val>             Imposta DPI Razer DeathAdder V3");
     println!("  mouse pollrate <val>        Imposta polling rate (125, 500, 1000 Hz)");

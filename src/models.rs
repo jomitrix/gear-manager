@@ -1,3 +1,4 @@
+use crate::config::GearConfig;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,13 +55,19 @@ pub struct SystemSummary {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum IpcRequest {
     Status,
+    GetConfig,
     Battery { json: bool },
     List,
     Manage { device_id: String, state: bool },
     KeyboardEffect {
         effect: String,
         color: Option<String>,
+        reactive_color: Option<String>,
+        reactive_duration_ms: Option<u64>,
+        reactive_fade_in_ms: Option<u64>,
+        reactive_fade_out_ms: Option<u64>,
         brightness: Option<u8>,
+        reactive_brightness: Option<u8>,
         speed: Option<u8>,
         direction: Option<String>,
     },
@@ -78,6 +85,21 @@ pub enum IpcRequest {
     MousePollRate {
         rate: u32,
     },
+    UpdateGeneral {
+        poll_interval_sec: Option<u64>,
+        autostart: Option<bool>,
+        low_battery_notify: Option<bool>,
+        low_battery_threshold: Option<u8>,
+    },
+    ApplyProfile {
+        name: String,
+    },
+    SaveProfile {
+        name: String,
+    },
+    DeleteProfile {
+        name: String,
+    },
     ReloadConfig,
     OpenGui,
     Refresh,
@@ -89,4 +111,6 @@ pub struct IpcResponse {
     pub success: bool,
     pub message: String,
     pub summary: Option<SystemSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<GearConfig>,
 }

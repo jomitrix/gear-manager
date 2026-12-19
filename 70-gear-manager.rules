@@ -13,6 +13,13 @@ KERNEL=="hidraw*", KERNELS=="*:046D:40B4.*", MODE="0660", GROUP="plugdev", TAG+=
 KERNEL=="hidraw*", KERNELS=="*:046D:C355.*", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="40b4", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 
+# Permessi per catturare la pressione dei tasti (Effetto Reattivo / Echo Press)
+SUBSYSTEM=="input", ATTRS{idVendor}=="046d", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="event*", ATTRS{idVendor}=="046d", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="event*", KERNELS=="*:046D:40B4.*", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="event*", KERNELS=="*:046D:C355.*", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="event*", KERNELS=="*:046D:C547.*", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
 # ==============================================================================
 # Razer Gaming Peripherals (DeathAdder V3 HyperSpeed & BlackShark V2 HyperSpeed)
 # ==============================================================================
@@ -20,8 +27,9 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="40b4", MODE="06
 KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="00c4", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="00c5", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 
-# Razer BlackShark V2 HyperSpeed (Dongle 2.4G 0565 / Cable 0566 / Pro 0555 / 0556)
+# Razer BlackShark V2 HyperSpeed (Dongle 2.4G 0565 / USB-C 056e / Cable 0566 / Pro 0555 / 0556)
 KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0565", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="056e", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0566", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0555", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0556", MODE="0660", GROUP="plugdev", TAG+="uaccess"

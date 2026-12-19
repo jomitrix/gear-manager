@@ -79,9 +79,15 @@ impl RazerDeathAdderDevice {
                 // output is like "d 100"
                 if let Some(val_str) = resp.strip_prefix("d ") {
                     if let Ok(val) = val_str.trim().parse::<f64>() {
-                        if val > 0.0 {
+                        let is_chg = Command::new("busctl")
+                            .args(["--user", "call", "org.razer", dev_path, "razer.device.power", "isCharging"])
+                            .output()
+                            .ok()
+                            .map(|o| String::from_utf8_lossy(&o.stdout).contains("true"))
+                            .unwrap_or(false);
+                        if val > 0.0 || is_chg {
                             let pct = val.round().clamp(0.0, 100.0) as u8;
-                            return Some((pct, false));
+                            return Some((pct, is_chg));
                         }
                     }
                 }

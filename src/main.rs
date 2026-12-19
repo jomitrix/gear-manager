@@ -20,7 +20,6 @@ fn main() {
         || args.iter().any(|a| a == "daemon" || a == "--daemon" || a == "--tray");
 
     let is_ctl_invocation = prog_name.ends_with("gear-ctl")
-        || prog_name.ends_with("g515-ctl")
         || (!is_daemon_invocation && args.len() > 1 && !args[1].starts_with('-'));
 
     if is_daemon_invocation {
@@ -41,6 +40,11 @@ fn main() {
 }
 
 fn run_daemon() {
+    // Ignore SIGHUP so launching `gear-daemon &` from a terminal survives closing the terminal
+    unsafe {
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+    }
+
     // Check if another instance is already running
     if ipc::send_request(&models::IpcRequest::Status).is_ok() {
         eprintln!("⚡ Gear Manager daemon è già in esecuzione in background.");
@@ -51,17 +55,17 @@ fn run_daemon() {
 
     let mgr = Arc::new(Mutex::new(DeviceManager::new()));
 
-    // Start IPC socket server for gear-ctl and gear-gui
-    run_socket_server(Arc::clone(&mgr));
-
-    // Get initial summary
-    let initial_summary = {
+    // Get initial summary and profile state
+    let (initial_summary, initial_profiles, initial_active) = {
         let m = mgr.lock().unwrap();
-        m.get_summary()
+        let profs: Vec<String> = m.config.profiles.iter().map(|p| p.name.clone()).collect();
+        (m.get_summary(), profs, m.config.active_profile.clone())
     };
 
     let tray = GearTray {
         summary: initial_summary,
+        profiles: initial_profiles,
+        active_profile: initial_active,
         mgr: Arc::clone(&mgr),
     };
 
@@ -70,10 +74,12 @@ fn run_daemon() {
         Ok(h) => h,
         Err(e) => {
             eprintln!("Avviso StatusNotifierItem: {e}. Il demone rimarrà attivo via socket.");
+            run_socket_server(Arc::clone(&mgr), None);
             loop {
                 let poll_sec = {
                     let mut m = mgr.lock().unwrap();
                     m.refresh_all();
+                    m.check_low_battery_notifications();
                     m.config.general.poll_interval_sec
                 };
                 std::thread::sleep(Duration::from_secs(poll_sec.max(2)));
@@ -81,18 +87,44 @@ fn run_daemon() {
         }
     };
 
+    // Start IPC socket server with immediate tray refresh callback on mutations
+    let handle_ipc = handle.clone();
+    let mgr_ipc = Arc::clone(&mgr);
+    let on_ipc_update: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let (summary, profiles, active_profile) = {
+            let m = mgr_ipc.lock().unwrap();
+            let profs: Vec<String> = m.config.profiles.iter().map(|p| p.name.clone()).collect();
+            (m.get_summary(), profs, m.config.active_profile.clone())
+        };
+        handle_ipc.update(|t| {
+            t.summary = summary;
+            t.profiles = profiles;
+            t.active_profile = active_profile;
+        });
+    });
+    run_socket_server(Arc::clone(&mgr), Some(on_ipc_update));
+
     eprintln!("✅ Gear Manager daemon attivo nel vassoio di sistema (SNI) e socket IPC.");
 
-    // Background loop: poll peripherals and update tray
+    // Background loop: poll peripherals, check low battery alerts, and update tray
     loop {
-        let (poll_sec, summary) = {
+        let (poll_sec, summary, profiles, active_profile) = {
             let mut m = mgr.lock().unwrap();
             m.refresh_all();
-            (m.config.general.poll_interval_sec, m.get_summary())
+            m.check_low_battery_notifications();
+            let profs: Vec<String> = m.config.profiles.iter().map(|p| p.name.clone()).collect();
+            (
+                m.config.general.poll_interval_sec,
+                m.get_summary(),
+                profs,
+                m.config.active_profile.clone(),
+            )
         };
 
         handle.update(|t| {
             t.summary = summary;
+            t.profiles = profiles;
+            t.active_profile = active_profile;
         });
 
         std::thread::sleep(Duration::from_secs(poll_sec.max(2)));
