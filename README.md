@@ -1,15 +1,15 @@
-# ⚡ Gear Manager — Unified Desk Setup Controller
+# ⚡ Gear Manager — Unified Desk Setup Controller (100% Rust)
 
-**Gear Manager** è un'applicazione moderna, unificata e ultra-leggera per **Arch Linux** (e distribuzioni Linux compatibili) progettata per gestire completamente l'intero setup di periferiche da scrivania:
+**Gear Manager** è un'applicazione **100% Rust nativo**, unificata e ultra-leggera per **Arch Linux** (e distribuzioni Linux compatibili) progettata per gestire completamente l'intero setup di periferiche da scrivania — senza alcuna dipendenza Python:
 
 1. ⌨️ **Tastiera:** Logitech G515 TKL Lightspeed (illuminazione RGB firmware e motore per-tasto `0x8081` a 24 FPS, batteria, risveglio automatico e protezione anti-reset profilo onboard).
 2. 🖱️ **Mouse:** Razer DeathAdder V3 HyperSpeed (batteria e stato di ricarica in tempo reale, DPI, frequenza di polling via OpenRazer / sysfs / D-Bus).
 3. 🎧 **Cuffie:** Razer BlackShark V2 HyperSpeed (batteria e stato di ricarica via protocollo nativo Razer 2.4G / USB-C, fallback Bluetooth via UPower, integrazione volume/mic PipeWire).
 
-L'applicazione utilizza un'architettura **100% client/server IPC**:
-- 🦀 **`gear-daemon` (Rust Nativo):** Unico proprietario dell'hardware (`hidraw`, OpenRazer, PipeWire), vassoio di sistema nativo (StatusNotifierItem su D-Bus), motore LED per-tasto, profili rapidi e notifiche desktop batteria scarica. Consuma **~4–6 MB di RAM** e **0% CPU** a riposo.
+L'applicazione utilizza un'architettura **100% client/server IPC in Rust**:
+- 🦀 **`gear-daemon` (Rust Nativo, zero dipendenze GUI):** Unico proprietario dell'hardware (`hidraw`, OpenRazer, PipeWire), vassoio di sistema nativo (StatusNotifierItem su D-Bus), motore LED per-tasto, profili rapidi e notifiche desktop batteria scarica. Consuma **~4–6 MB di RAM** e **0% CPU** a riposo.
 - ⚡ **`gear-ctl` (Rust Nativo):** CLI istantanea per interrogare stato e batteria (anche JSON per Waybar/Polybar), cambiare profili, effetti RGB e DPI.
-- 🖥️ **`gear-gui` (PyQt6 Pure IPC Client):** Interfaccia grafica nativa che parla esclusivamente con `gear-daemon` via Unix socket (zero conflitti `hidraw`), adattandosi al tema di sistema e liberando tutta la memoria Python alla chiusura.
+- 🖥️ **`gear-gui` (Rust Nativo + GTK4):** Interfaccia grafica leggera compilata in un binario separato (avvio istantaneo, zero conflitti `hidraw`), che si adatta automaticamente al tema chiaro/scuro, font e icone di sistema (KDE Plasma via `breeze-gtk`/tema GTK4, GNOME, ecc.) e libera tutta la RAM alla chiusura.
 
 ---
 
@@ -47,8 +47,8 @@ L'applicazione utilizza un'architettura **100% client/server IPC**:
 ## 🚀 Installazione su Arch Linux
 
 ### Dipendenze
-- **Obbligatorie:** `python`, `python-pyqt6`
-- **Build (`makedepends`):** `cargo`, `python-build`, `python-installer`, `python-wheel`, `python-setuptools`
+- **Obbligatorie:** `gtk4`
+- **Build (`makedepends`):** `cargo`
 - **Opzionali (consigliate):**
   - `openrazer-daemon` — supporto completo DPI, polling rate e batteria per mouse Razer DeathAdder V3
   - `wireplumber` — monitoraggio volume e stato microfono PipeWire per le cuffie
@@ -70,21 +70,21 @@ systemctl --user daemon-reload
 systemctl --user enable --now gear-daemon.service
 ```
 
-Per verificare che tutto sia attivo e vedere lo stato delle periferiche:
+Per verificare lo stato del servizio e delle periferiche:
 
 ```bash
 systemctl --user status gear-daemon.service
 gear-ctl status
 ```
 
-Per aprire l'interfaccia grafica:
+Per aprire l'interfaccia grafica GTK4 nativa:
 
 ```bash
 gear-gui
 ```
 *(oppure cliccando sull'icona nel vassoio di sistema o lanciando **Gear Manager** dal menu applicazioni).*
 
-#### Aggiornamento da una versione precedente
+#### Aggiornamento
 ```bash
 git pull
 makepkg -si
@@ -92,8 +92,8 @@ systemctl --user daemon-reload
 systemctl --user restart gear-daemon.service
 ```
 
-> **Migrazione da v2.0.x (solo la prima volta):**
-> Rimuovi eventuali vecchi file manuali che sovrascrivono quelli gestiti dal pacchetto e da `systemd`:
+> **Migrazione da v2.x (solo la prima volta):**
+> Se avevi vecchi file manuali udev/autostart:
 > ```bash
 > sudo rm -f /etc/udev/rules.d/70-gear-manager.rules
 > sudo udevadm control --reload-rules && sudo udevadm trigger
@@ -109,15 +109,16 @@ sudo pacman -Rns gear-manager
 ### Metodo 2: Compilazione ed esecuzione da sorgente (Sviluppo)
 
 ```bash
-# 1. Compila il demone e la CLI Rust
-cargo build --release
+# 1. Compila demone/CLI (senza GTK4) e GUI GTK4 nativa
+cargo build --release --bin gear-manager
+cargo build --release --no-default-features --features gui --bin gear-gui
 
 # 2. Installa/verifica le regole udev (richiede sudo o pkexec)
 ./install-udev.sh
 
-# 3. Avvia il demone in background e la GUI
+# 3. Avvia demone e interfaccia
 ./target/release/gear-manager daemon &
-python3 -m gear_manager.gui
+./target/release/gear-gui
 ```
 
 ---

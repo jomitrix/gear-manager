@@ -2,6 +2,7 @@ mod cli;
 mod config;
 mod devices;
 mod ipc;
+mod ipc_client;
 mod models;
 mod tray;
 

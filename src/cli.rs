@@ -411,7 +411,7 @@ fn handle_permissions(args: &[String]) {
 }
 
 fn print_help() {
-    println!("⚡ gear-ctl 2.1 — Gestore unificato periferiche");
+    println!("⚡ gear-ctl {} — Gestore unificato periferiche", env!("CARGO_PKG_VERSION"));
     println!("Comandi:");
     println!("  status                      Mostra lo stato di tutte le periferiche");
     println!("  battery [--json]            Mostra la batteria di mouse, tastiera e cuffie");

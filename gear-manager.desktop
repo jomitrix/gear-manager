@@ -9,3 +9,4 @@ Type=Application
 Categories=Utility;Settings;HardwareSettings;
 Keywords=Logitech;G515;Razer;DeathAdder;BlackShark;RGB;Battery;Keyboard;Mouse;Headset;
 StartupNotify=true
+StartupWMClass=io.github.jomi.gear-manager

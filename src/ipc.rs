@@ -1,46 +1,12 @@
 use crate::config::save_config;
 use crate::devices::DeviceManager;
+pub use crate::ipc_client::{get_socket_path, send_request};
 use crate::models::{IpcRequest, IpcResponse};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::os::unix::net::UnixListener;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-pub fn get_socket_path() -> PathBuf {
-    if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
-        PathBuf::from(runtime_dir).join("gear-manager.sock")
-    } else {
-        let uid = unsafe { libc::getuid() };
-        PathBuf::from(format!("/tmp/gear-manager-{uid}.sock"))
-    }
-}
-
-pub fn send_request(req: &IpcRequest) -> Result<IpcResponse, String> {
-    let sock_path = get_socket_path();
-    let mut stream = UnixStream::connect(&sock_path)
-        .map_err(|e| format!("Impossibile connettersi al demone ({sock_path:?}): {e}"))?;
-
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .map_err(|e| e.to_string())?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(3)))
-        .map_err(|e| e.to_string())?;
-
-    let req_json = serde_json::to_string(req).map_err(|e| e.to_string())?;
-    writeln!(stream, "{req_json}").map_err(|e| e.to_string())?;
-    stream.flush().map_err(|e| e.to_string())?;
-
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader.read_line(&mut line).map_err(|e| e.to_string())?;
-
-    let resp: IpcResponse = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-    Ok(resp)
-}
 
 fn normalize_hex(input: &str) -> String {
     let trimmed = input.trim();

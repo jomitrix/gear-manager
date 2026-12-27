@@ -9,6 +9,7 @@ pub struct BatteryInfo {
     pub supported: bool,
 }
 
+#[allow(dead_code)]
 impl BatteryInfo {
     pub fn unknown(status: &str) -> Self {
         Self {
