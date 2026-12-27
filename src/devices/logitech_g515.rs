@@ -20,12 +20,16 @@ const REPORT_LONG: u8 = 0x11;
 const REPORT_SHORT: u8 = 0x10;
 
 const FEATURE_ROOT: u16 = 0x0000;
-const FEATURE_PROFILE_MANAGEMENT: u16 = 0x8070;
+const FEATURE_PROFILE_MANAGEMENT: u16 = 0x8101;
 const FEATURE_ONBOARD_PROFILES: u16 = 0x8100;
 const FEATURE_RGB_EFFECTS: u16 = 0x8071;
 const FEATURE_PER_KEY_LIGHTING: u16 = 0x8081;
 const _FEATURE_BATTERY_STATUS: u16 = 0x1000;
 const _FEATURE_UNIFIED_BATTERY: u16 = 0x1004;
+
+// Verified G515 HID++ 2.0 software-control payloads
+const PM_DISABLE_PAYLOAD: [u8; 1] = [0x05];
+const SW_FIRMWARE_CONTROL_PAYLOAD: [u8; 3] = [0x01, 0x03, 0x04];
 
 pub fn keycode_to_wire_id(code: u16) -> Option<u8> {
     match code {
@@ -290,16 +294,31 @@ pub fn hex_to_rgb(hex_code: &str) -> (u8, u8, u8) {
 
 pub fn wave_direction_to_code(dir: &str) -> u8 {
     let d = dir.to_lowercase();
-    if d.contains("destra a sinistra") || d.contains("right-to-left") {
+    if d.contains("destra a sinistra") || d.contains("right-to-left") || d == "left" {
         6
-    } else if d.contains("centro verso esterno") || d.contains("center-out") {
-        2
-    } else if d.contains("esterno verso centro") || d.contains("out-to-center") {
+    } else if d.contains("centro all'esterno")
+        || d.contains("centro verso esterno")
+        || d.contains("center-out")
+    {
         3
-    } else if d.contains("alto verso basso") || d.contains("top-to-bottom") {
-        4
-    } else if d.contains("basso verso alto") || d.contains("bottom-to-top") {
-        5
+    } else if d.contains("esterno al centro")
+        || d.contains("esterno verso centro")
+        || d.contains("center-in")
+        || d.contains("out-to-center")
+    {
+        8
+    } else if d.contains("alto al basso")
+        || d.contains("alto verso basso")
+        || d.contains("top-to-bottom")
+        || d == "down"
+    {
+        2
+    } else if d.contains("basso all'alto")
+        || d.contains("basso verso alto")
+        || d.contains("bottom-to-top")
+        || d == "up"
+    {
+        7
     } else {
         1 // Da Sinistra a Destra (left-to-right)
     }
@@ -315,6 +334,8 @@ pub struct LogitechG515Device {
     pub last_known_battery: Option<u8>,
     pub battery_cache: BatteryInfo,
     sw_id: u8,
+    ping_misses: u8,
+    firmware_effect_active: bool,
     reactive_stop: Arc<AtomicBool>,
     reactive_handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -337,6 +358,8 @@ impl LogitechG515Device {
             last_known_battery: None,
             battery_cache: BatteryInfo::unknown("Inizializzazione..."),
             sw_id: 1,
+            ping_misses: 0,
+            firmware_effect_active: false,
             reactive_stop: Arc::new(AtomicBool::new(false)),
             reactive_handle: None,
         };
@@ -472,11 +495,13 @@ impl LogitechG515Device {
                     let resp_feat = buf[2];
                     let resp_func_sw = buf[3];
 
-                    if resp_feat == 0xFF && n > 4 && buf[4] == feat_idx {
+                    // HID++ 2.0 Error reply: [0x11, dev, 0xFF, feat_idx, func_sw, err_code]
+                    if resp_feat == 0xFF && n >= 5 && buf[3] == feat_idx && buf[4] == func_sw {
                         return None;
                     }
 
-                    if resp_feat == feat_idx && ((resp_func_sw >> 4) & 0x0F) == func_idx {
+                    // Match exact feature, function, AND sw_id so unsolicited events (sw_id=0) never collide
+                    if resp_feat == feat_idx && resp_func_sw == func_sw {
                         return Some(buf[4..n].to_vec());
                     }
                 }
@@ -556,46 +581,49 @@ impl LogitechG515Device {
                     }
                 }
 
-                // Use a dedicated sw_id (1..12, avoiding 0x0D used by reactive thread)
-                let sw_id = ((self.next_sw_id() - 1) % 11) + 1;
-                let mut packet = [0u8; 20];
-                packet[0] = REPORT_LONG;
-                packet[1] = self.dev_idx;
-                packet[2] = 0x00; // FEATURE_ROOT
-                packet[3] = sw_id & 0x0F; // func 0 (getFeature) | sw_id
-                packet[4] = 0x00;
-                packet[5] = 0x01;
+                // Retry once with 220ms deadline to avoid false Standby flaps on wireless traffic
+                for _attempt in 0..2 {
+                    // Use a dedicated sw_id (1..12, avoiding 0x0D used by reactive thread)
+                    let sw_id = ((self.next_sw_id() - 1) % 11) + 1;
+                    let mut packet = [0u8; 20];
+                    packet[0] = REPORT_LONG;
+                    packet[1] = self.dev_idx;
+                    packet[2] = 0x00; // FEATURE_ROOT
+                    packet[3] = sw_id & 0x0F; // func 0 (getFeature) | sw_id
+                    packet[4] = 0x00;
+                    packet[5] = 0x01;
 
-                if file.write_all(&packet).is_err() {
-                    continue;
-                }
-
-                // Loop until deadline, skipping unrelated keyboard/per-key reports
-                let deadline = Instant::now() + Duration::from_millis(160);
-                let mut buf = [0u8; 64];
-                while Instant::now() < deadline {
-                    let rem_ms = deadline
-                        .saturating_duration_since(Instant::now())
-                        .as_millis()
-                        .clamp(10, 160) as i32;
-                    let mut pfd = libc::pollfd {
-                        fd,
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    let ret = unsafe { libc::poll(&mut pfd, 1, rem_ms) };
-                    if ret <= 0 || (pfd.revents & libc::POLLIN) == 0 {
+                    if file.write_all(&packet).is_err() {
                         break;
                     }
-                    if let Ok(n) = file.read(&mut buf) {
-                        if n >= 4
-                            && (buf[0] == REPORT_LONG || buf[0] == REPORT_SHORT)
-                            && buf[2] == 0x00
-                            && (buf[3] & 0x0F) == sw_id
-                        {
-                            self.node = Some(node);
-                            self.pid = pid;
-                            return true;
+
+                    // Loop until deadline, skipping unrelated keyboard/per-key reports
+                    let deadline = Instant::now() + Duration::from_millis(220);
+                    let mut buf = [0u8; 64];
+                    while Instant::now() < deadline {
+                        let rem_ms = deadline
+                            .saturating_duration_since(Instant::now())
+                            .as_millis()
+                            .clamp(10, 220) as i32;
+                        let mut pfd = libc::pollfd {
+                            fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        };
+                        let ret = unsafe { libc::poll(&mut pfd, 1, rem_ms) };
+                        if ret <= 0 || (pfd.revents & libc::POLLIN) == 0 {
+                            break;
+                        }
+                        if let Ok(n) = file.read(&mut buf) {
+                            if n >= 4
+                                && (buf[0] == REPORT_LONG || buf[0] == REPORT_SHORT)
+                                && buf[2] == 0x00
+                                && (buf[3] & 0x0F) == sw_id
+                            {
+                                self.node = Some(node);
+                                self.pid = pid;
+                                return true;
+                            }
                         }
                     }
                 }
@@ -680,12 +708,19 @@ impl LogitechG515Device {
         let sysfs_online = self.check_sysfs_online();
 
         let is_now_online = if sysfs_online == Some(false) {
+            self.ping_misses = 0;
             false
         } else if sysfs_online == Some(true) && self.reactive_handle.is_some() {
             // Avoid opening a competing hidraw fd while the reactive engine is actively streaming
+            self.ping_misses = 0;
+            true
+        } else if self.quick_ping() {
+            self.ping_misses = 0;
             true
         } else {
-            self.quick_ping()
+            self.ping_misses = self.ping_misses.saturating_add(1);
+            // Tolerate 1 transient miss if kernel sysfs still reports the radio link online
+            was_online && sysfs_online == Some(true) && self.ping_misses == 1
         };
 
         self.is_online = is_now_online;
@@ -695,6 +730,14 @@ impl LogitechG515Device {
             self.just_came_online = true;
         } else if was_online && !is_now_online {
             eprintln!("⚪ Logitech G515 passata in STANDBY / spenta.");
+        } else if is_now_online
+            && self.reactive_handle.is_none()
+            && self.firmware_effect_active
+            && self.check_firmware_sw_control() == Some(false)
+        {
+            // Keyboard reverted to onboard profile (e.g. after idle dim/wake): re-apply immediately!
+            eprintln!("⚡ G515 tornata in profilo onboard: ripristino effetto software...");
+            self.just_came_online = true;
         }
 
         let mut bat = self.query_battery();
@@ -704,15 +747,42 @@ impl LogitechG515Device {
         self.battery_cache = bat;
     }
 
+    /// Query 0x8071 fn 5 [00 00 00] (getControl) to verify software firmware-effect mode (0x04) is still active.
+    fn check_firmware_sw_control(&mut self) -> Option<bool> {
+        let node = self.node.clone()?;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&node)
+            .ok()?;
+        let rgb_idx = self.get_feature_index(&mut file, FEATURE_RGB_EFFECTS)?;
+        let reply = self.feature_request(&mut file, rgb_idx, 0x05, &[0x00, 0x00, 0x00], Duration::from_millis(200))?;
+        if reply.len() >= 3 {
+            // reply[0..3] = [0x00, cluster_mask (0x03), mode (0x04 = SW firmware effect)]
+            return Some(reply[2] == 0x04);
+        }
+        None
+    }
+
     fn claim_software_control(&mut self, file: &mut File) {
+        // 1. Disable onboard profile override (0x8101 ProfileManagement fn 6, payload [0x05])
         if let Some(pm_idx) = self.get_feature_index(file, FEATURE_PROFILE_MANAGEMENT) {
-            let _ = self.feature_request(file, pm_idx, 0x06, &[0x06, 0x00, 0x01, 0x00, 0x00], Duration::from_millis(150));
+            let _ = self.feature_request(file, pm_idx, 0x06, &PM_DISABLE_PAYLOAD, Duration::from_millis(250));
         }
+        // 2. Fallback for older Logitech models exposing 0x8100 OnboardProfiles
         if let Some(op_idx) = self.get_feature_index(file, FEATURE_ONBOARD_PROFILES) {
-            let _ = self.feature_request(file, op_idx, 0x01, &[0x02], Duration::from_millis(150));
+            let _ = self.feature_request(file, op_idx, 0x01, &[0x02], Duration::from_millis(200));
         }
+        // 3. Switch 0x8071 RGBEffects cleanly into SW firmware-effect control ([0x01, 0x03, 0x04])
         if let Some(rgb_idx) = self.get_feature_index(file, FEATURE_RGB_EFFECTS) {
-            let _ = self.feature_request(file, rgb_idx, 0x05, &[0x02, 0x00, 0x01, 0x00, 0x00], Duration::from_millis(150));
+            let _ = self.feature_request(
+                file,
+                rgb_idx,
+                0x05,
+                &SW_FIRMWARE_CONTROL_PAYLOAD,
+                Duration::from_millis(250),
+            );
         }
     }
 
@@ -767,6 +837,7 @@ impl LogitechG515Device {
 
         match handle {
             Ok(h) => {
+                self.firmware_effect_active = false;
                 self.reactive_handle = Some(h);
                 true
             }
@@ -879,8 +950,20 @@ impl LogitechG515Device {
         payload[2..12].copy_from_slice(&params);
         payload[12] = 0x01; // RAM apply byte
 
-        let res = self.feature_request(&mut file, rgb_idx, 0x01, &payload, Duration::from_millis(500));
-        res.is_some()
+        let res = self
+            .feature_request(&mut file, rgb_idx, 0x01, &payload, Duration::from_millis(500))
+            .or_else(|| {
+                // Retry once after re-claiming software control (e.g. immediately after exiting per-key mode)
+                self.claim_software_control(&mut file);
+                self.feature_request(&mut file, rgb_idx, 0x01, &payload, Duration::from_millis(500))
+            });
+        if res.is_some() {
+            self.firmware_effect_active = true;
+            self.is_online = true;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -1022,12 +1105,25 @@ fn parse_hid_keyboard_report(buf: &[u8], n: usize) -> Option<[bool; 128]> {
 fn init_per_key_board(
     hid_file: &mut File,
     dev_idx: u8,
+    idx8101: Option<u8>,
     idx8071: u8,
     idx8081: u8,
     sw_id: u8,
     base_rgb: (u8, u8, u8),
     last_sent: &mut [Option<(u8, u8, u8)>; 256],
 ) -> std::io::Result<()> {
+    // Disable onboard profile override (0x8101 ProfileManagement fn 6, payload [0x05])
+    if let Some(pm_idx) = idx8101 {
+        let mut pm_pkt = [0u8; 20];
+        pm_pkt[0] = REPORT_LONG;
+        pm_pkt[1] = dev_idx;
+        pm_pkt[2] = pm_idx;
+        pm_pkt[3] = (6 << 4) | sw_id;
+        pm_pkt[4] = PM_DISABLE_PAYLOAD[0];
+        let _ = write_hidpp(hid_file, &pm_pkt);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
     // Verified G HUB 0x8071 software-control handshake (exact 7-byte / 20-byte framing)
     let handshake: [&[u8]; 7] = [
         &[0x10, dev_idx, idx8071, (3 << 4) | sw_id, 0x00, 0x00, 0x20],
@@ -1137,12 +1233,14 @@ fn run_per_key_loop(
                 continue;
             }
         };
+        let idx8101 = query_feature_idx(&mut hid_file, dev_idx, FEATURE_PROFILE_MANAGEMENT);
 
         let mut engine = PerKeyEngine::new(&params);
         let mut last_sent: [Option<(u8, u8, u8)>; 256] = [None; 256];
         if let Err(e) = init_per_key_board(
             &mut hid_file,
             dev_idx,
+            idx8101,
             idx8071,
             idx8081,
             sw_id,
@@ -1398,6 +1496,7 @@ fn run_per_key_loop(
                 if init_per_key_board(
                     &mut hid_file,
                     dev_idx,
+                    idx8101,
                     idx8071,
                     idx8081,
                     sw_id,
