@@ -25,11 +25,21 @@ const CMD_CHARGING: u8 = 0x2A;
 const VENDOR_PAGE_BYTES: [u8; 3] = [0x06, 0x14, 0xFF];
 const REPORT_ID_DESC_BYTES: [u8; 2] = [0x85, 0x02];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectionKind {
+    Disconnected,
+    Dongle24G,
+    UsbC,
+    Bluetooth,
+}
+
 pub struct RazerBlackSharkDevice {
     pub node: Option<PathBuf>,
     pub pid: u16,
     pub domain: u8,
+    conn_kind: ConnectionKind,
     seq: u8,
+    consecutive_misses: u8,
     pub last_known_battery: Option<u8>,
     pub battery_cache: BatteryInfo,
     pub is_online: bool,
@@ -43,7 +53,9 @@ impl RazerBlackSharkDevice {
             node: None,
             pid: 0,
             domain: DOMAIN_DONGLE,
+            conn_kind: ConnectionKind::Disconnected,
             seq: 0,
+            consecutive_misses: 0,
             last_known_battery: None,
             battery_cache: BatteryInfo::unknown("Inizializzazione..."),
             is_online: false,
@@ -55,24 +67,25 @@ impl RazerBlackSharkDevice {
     }
 
     pub fn is_connected(&self) -> bool {
-        self.node.is_some()
+        self.conn_kind != ConnectionKind::Disconnected || self.node.is_some() || self.is_online
     }
 
     pub fn connection_info(&self) -> &str {
-        if !self.is_connected() {
-            "Disconnesse"
-        } else if self.pid == BLACKSHARK_V2_HS_WIRED_PID
-            || self.pid == BLACKSHARK_V2_HS_USBC_PID
-            || self.pid == BLACKSHARK_V2_PRO_WIRED_PID
-        {
-            "Cavo USB Type-C"
-        } else {
-            "Razer HyperSpeed Wireless 2.4G"
+        match self.conn_kind {
+            ConnectionKind::Disconnected => "Disconnesse",
+            ConnectionKind::UsbC => "Cavo USB Type-C",
+            ConnectionKind::Bluetooth => "Bluetooth",
+            ConnectionKind::Dongle24G => "Razer HyperSpeed Wireless 2.4G",
         }
     }
 
-    fn find_node(&self) -> Option<(PathBuf, u16, u8)> {
-        let mut fallback: Option<(PathBuf, u16, u8)> = None;
+    /// Return all accessible BlackShark hidraw candidates, ordered with the
+    /// Usage Page 0xFF14 + Report ID 0x02 vendor interface(s) first.
+    /// Checking all candidates ensures simultaneous 2.4G dongle + USB-C cable
+    /// connections automatically probe whichever interface is active.
+    fn find_nodes(&self) -> Vec<(PathBuf, u16, u8)> {
+        let mut preferred: Vec<(PathBuf, u16, u8)> = Vec::new();
+        let mut fallback: Vec<(PathBuf, u16, u8)> = Vec::new();
 
         if let Ok(entries) = glob::glob("/sys/class/hidraw/hidraw*/device/uevent") {
             for entry in entries.flatten() {
@@ -92,15 +105,16 @@ impl RazerBlackSharkDevice {
                         }
                     }
 
-                    let is_blackshark = vid == RAZER_VID
-                        && (matches!(
+                    let is_blackshark = (vid == RAZER_VID
+                        && matches!(
                             pid,
                             BLACKSHARK_V2_HS_DONGLE_PID
                                 | BLACKSHARK_V2_HS_WIRED_PID
                                 | BLACKSHARK_V2_HS_USBC_PID
                                 | BLACKSHARK_V2_PRO_PID
                                 | BLACKSHARK_V2_PRO_WIRED_PID
-                        ) || hid_name.contains("blackshark"));
+                        ))
+                        || hid_name.contains("blackshark");
 
                     if !is_blackshark {
                         continue;
@@ -115,29 +129,37 @@ impl RazerBlackSharkDevice {
                         continue;
                     }
 
-                    let domain = if pid == BLACKSHARK_V2_HS_USBC_PID || pid == BLACKSHARK_V2_HS_WIRED_PID {
+                    let domain = if matches!(
+                        pid,
+                        BLACKSHARK_V2_HS_USBC_PID
+                            | BLACKSHARK_V2_HS_WIRED_PID
+                            | BLACKSHARK_V2_PRO_WIRED_PID
+                    ) {
                         DOMAIN_WIRED
                     } else {
                         DOMAIN_DONGLE
                     };
 
-                    // Prefer the interface advertising Usage Page 0xFF14 and Report ID 0x02
+                    // Prefer interfaces advertising Usage Page 0xFF14 and Report ID 0x02
                     let desc_path = dev_dir.join("report_descriptor");
-                    if let Ok(desc) = fs::read(&desc_path) {
-                        let has_vendor_page = desc.windows(3).any(|w| w == VENDOR_PAGE_BYTES);
-                        let has_report_id = desc.windows(2).any(|w| w == REPORT_ID_DESC_BYTES);
-                        if has_vendor_page && has_report_id {
-                            return Some((dev_node, pid, domain));
-                        }
-                    }
+                    let is_vendor_iface = fs::read(&desc_path)
+                        .map(|desc| {
+                            desc.windows(3).any(|w| w == VENDOR_PAGE_BYTES)
+                                && desc.windows(2).any(|w| w == REPORT_ID_DESC_BYTES)
+                        })
+                        .unwrap_or(false);
 
-                    if fallback.is_none() {
-                        fallback = Some((dev_node, pid, domain));
+                    if is_vendor_iface {
+                        preferred.push((dev_node, pid, domain));
+                    } else {
+                        fallback.push((dev_node, pid, domain));
                     }
                 }
             }
         }
-        fallback
+
+        preferred.extend(fallback);
+        preferred
     }
 
     fn build_frame(seq: u8, cmd: u8, domain: u8) -> [u8; 64] {
@@ -160,7 +182,7 @@ impl RazerBlackSharkDevice {
         frame
     }
 
-    fn query_vendor_cmd(&mut self, file: &mut fs::File, cmd: u8) -> Option<u8> {
+    fn query_vendor_cmd(&mut self, file: &mut fs::File, cmd: u8, domain: u8) -> Option<u8> {
         let fd = file.as_raw_fd();
 
         // Drain any stale HID reports before sending the query
@@ -182,7 +204,7 @@ impl RazerBlackSharkDevice {
         let seq = 0x60 | (self.seq & 0x1F);
         self.seq = self.seq.wrapping_add(1);
 
-        let frame = Self::build_frame(seq, cmd, self.domain);
+        let frame = Self::build_frame(seq, cmd, domain);
         file.write_all(&frame).ok()?;
 
         // Poll until deadline, skipping unrelated packets (e.g., volume/mute events)
@@ -243,6 +265,40 @@ impl RazerBlackSharkDevice {
         None
     }
 
+    /// Fallback for Bluetooth mode via UPower (BlueZ exposes BlackShark HFP/BAS battery there).
+    fn query_bluetooth_upower(&self) -> Option<(u8, bool)> {
+        let out = Command::new("upower").args(["-d"]).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        for block in text.split("\n\n") {
+            let lower = block.to_lowercase();
+            if !lower.contains("blackshark") {
+                continue;
+            }
+            let mut pct_opt = None;
+            let mut charging = false;
+            for line in block.lines() {
+                let t = line.trim().to_lowercase();
+                if let Some(val) = t.strip_prefix("percentage:") {
+                    let num = val.trim().trim_end_matches('%').trim();
+                    if let Ok(p) = num.parse::<f32>() {
+                        pct_opt = Some(p.round().clamp(0.0, 100.0) as u8);
+                    }
+                } else if let Some(val) = t.strip_prefix("state:") {
+                    charging = val.trim() == "charging";
+                }
+            }
+            if let Some(pct) = pct_opt {
+                if pct > 0 || charging {
+                    return Some((pct, charging));
+                }
+            }
+        }
+        None
+    }
+
     fn query_audio_info(&mut self) {
         // Parse `wpctl status` for the BlackShark sink/source first
         if let Ok(out) = Command::new("wpctl").args(["status"]).output() {
@@ -297,7 +353,9 @@ impl RazerBlackSharkDevice {
         // Priority 1: OpenRazer sysfs if loaded
         if let Some((pct, is_chg)) = self.query_sysfs_fallback() {
             self.last_known_battery = Some(pct);
+            self.consecutive_misses = 0;
             self.is_online = true;
+            self.conn_kind = ConnectionKind::Dongle24G;
             self.battery_cache = BatteryInfo {
                 percentage: Some(pct),
                 is_charging: is_chg,
@@ -308,68 +366,102 @@ impl RazerBlackSharkDevice {
             return;
         }
 
-        // Priority 2: Direct Razer MediaTek vendor protocol on /dev/hidraw*
-        if let Some((n, pid, domain)) = self.find_node() {
-            self.node = Some(n);
-            self.pid = pid;
-            self.domain = domain;
+        // Priority 2: Direct Razer MediaTek vendor protocol across all matching /dev/hidraw* nodes
+        let candidates = self.find_nodes();
+        let mut detected_online = false;
+
+        if let Some((first_node, first_pid, first_domain)) = candidates.first() {
+            self.node = Some(first_node.clone());
+            self.pid = *first_pid;
+            self.domain = *first_domain;
+            self.conn_kind = if *first_domain == DOMAIN_WIRED {
+                ConnectionKind::UsbC
+            } else {
+                ConnectionKind::Dongle24G
+            };
         } else {
             self.node = None;
+            self.conn_kind = ConnectionKind::Disconnected;
         }
 
-        let node = match self.node.clone() {
-            Some(n) => n,
-            None => {
-                self.is_online = false;
+        for (cand_node, cand_pid, cand_domain) in &candidates {
+            if let Ok(mut file) = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(cand_node)
+            {
+                // Retry once in case a stray media packet or brief wireless wakeup occurred
+                let bat_opt = self
+                    .query_vendor_cmd(&mut file, CMD_BATTERY, *cand_domain)
+                    .or_else(|| self.query_vendor_cmd(&mut file, CMD_BATTERY, *cand_domain));
+
+                if let Some(pct) = bat_opt {
+                    if pct <= 100 {
+                        let is_charging = self
+                            .query_vendor_cmd(&mut file, CMD_CHARGING, *cand_domain)
+                            .map(|v| v > 0)
+                            .unwrap_or(false);
+
+                        // pct == 0 when not charging usually means headset is off/standby on the dongle
+                        if pct > 0 || is_charging {
+                            self.node = Some(cand_node.clone());
+                            self.pid = *cand_pid;
+                            self.domain = *cand_domain;
+                            self.conn_kind = if *cand_domain == DOMAIN_WIRED {
+                                ConnectionKind::UsbC
+                            } else {
+                                ConnectionKind::Dongle24G
+                            };
+                            self.last_known_battery = Some(pct);
+                            self.consecutive_misses = 0;
+                            detected_online = true;
+                            let status = if is_charging { "In carica".into() } else { "In uso".into() };
+                            self.battery_cache = BatteryInfo {
+                                percentage: Some(pct),
+                                is_charging,
+                                status,
+                                supported: true,
+                            };
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Priority 3: Bluetooth fallback via UPower (when headset is switched to BT mode)
+        if !detected_online {
+            if let Some((pct, is_charging)) = self.query_bluetooth_upower() {
+                self.conn_kind = ConnectionKind::Bluetooth;
+                self.last_known_battery = Some(pct);
+                self.consecutive_misses = 0;
+                detected_online = true;
+                self.battery_cache = BatteryInfo {
+                    percentage: Some(pct),
+                    is_charging,
+                    status: if is_charging { "In carica".into() } else { "In uso".into() },
+                    supported: true,
+                };
+            }
+        }
+
+        if !detected_online {
+            self.consecutive_misses = self.consecutive_misses.saturating_add(1);
+            // Tolerate 1 transient miss when already online to prevent flickering to Standby
+            if self.is_online && self.consecutive_misses == 1 && self.node.is_some() {
+                self.query_audio_info();
+                return;
+            }
+
+            if self.node.is_none() {
                 self.battery_cache = BatteryInfo {
                     percentage: self.last_known_battery,
                     is_charging: false,
                     status: "Disconnesse".into(),
                     supported: true,
                 };
-                self.query_audio_info();
-                return;
-            }
-        };
-
-        let mut detected_online = false;
-
-        if let Ok(mut file) = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&node)
-        {
-            // Retry once in case a stray media packet or brief wireless wakeup occurred
-            let bat_opt = self
-                .query_vendor_cmd(&mut file, CMD_BATTERY)
-                .or_else(|| self.query_vendor_cmd(&mut file, CMD_BATTERY));
-
-            if let Some(pct) = bat_opt {
-                if pct <= 100 {
-                    let is_charging = self
-                        .query_vendor_cmd(&mut file, CMD_CHARGING)
-                        .map(|v| v > 0)
-                        .unwrap_or(false);
-
-                    // pct == 0 when not charging usually means headset is off/standby on the dongle
-                    if pct > 0 || is_charging {
-                        self.last_known_battery = Some(pct);
-                        detected_online = true;
-                        let status = if is_charging { "In carica".into() } else { "In uso".into() };
-                        self.battery_cache = BatteryInfo {
-                            percentage: Some(pct),
-                            is_charging,
-                            status,
-                            supported: true,
-                        };
-                    }
-                }
-            }
-        }
-
-        if !detected_online {
-            if let Some(p) = self.last_known_battery {
+            } else if let Some(p) = self.last_known_battery {
                 self.battery_cache = BatteryInfo {
                     percentage: Some(p),
                     is_charging: false,

@@ -1,7 +1,7 @@
 # Maintainer: jomi
 pkgname=gear-manager
 pkgver=2.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc="Gestione unificata periferiche desk setup (Logitech G515, Razer DeathAdder V3, Razer BlackShark V2)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/jomi/gear-manager"
