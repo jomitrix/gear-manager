@@ -2,9 +2,9 @@
 
 **Gear Manager** è un'applicazione moderna, unificata e ultra-leggera per **Arch Linux** (e distribuzioni Linux compatibili) progettata per gestire completamente l'intero setup di periferiche da scrivania:
 
-1. ⌨️ **Tastiera:** Logitech G515 TKL Lightspeed (illuminazione RGB firmware e motore per-tasto `0x8081` a 24 FPS, batteria, risveglio automatico).
+1. ⌨️ **Tastiera:** Logitech G515 TKL Lightspeed (illuminazione RGB firmware e motore per-tasto `0x8081` a 24 FPS, batteria, risveglio automatico e protezione anti-reset profilo onboard).
 2. 🖱️ **Mouse:** Razer DeathAdder V3 HyperSpeed (batteria e stato di ricarica in tempo reale, DPI, frequenza di polling via OpenRazer / sysfs / D-Bus).
-3. 🎧 **Cuffie:** Razer BlackShark V2 HyperSpeed (batteria e stato di ricarica via protocollo nativo Razer 2.4G / USB-C, integrazione volume/mic PipeWire).
+3. 🎧 **Cuffie:** Razer BlackShark V2 HyperSpeed (batteria e stato di ricarica via protocollo nativo Razer 2.4G / USB-C, fallback Bluetooth via UPower, integrazione volume/mic PipeWire).
 
 L'applicazione utilizza un'architettura **100% client/server IPC**:
 - 🦀 **`gear-daemon` (Rust Nativo):** Unico proprietario dell'hardware (`hidraw`, OpenRazer, PipeWire), vassoio di sistema nativo (StatusNotifierItem su D-Bus), motore LED per-tasto, profili rapidi e notifiche desktop batteria scarica. Consuma **~4–6 MB di RAM** e **0% CPU** a riposo.
@@ -30,38 +30,95 @@ L'applicazione utilizza un'architettura **100% client/server IPC**:
   - **Reattivo Arcobaleno:** Ogni pressione accende il tasto con un colore diverso lungo lo spettro cromatico (angolo aureo).
   - **Ripple (Onda al Tocco):** Onda circolare espansiva calcolata sulle coordinate fisiche dei tasti della G515 TKL.
   - **Heatmap (Mappa Termica):** Gradiente termico (ciano → verde → giallo → rosso) in base alla frequenza di digitazione, con velocità di raffreddamento regolabile.
-- **Effetti Firmware (`0x8071`):** Statico, Respiro (Breathing), Ciclo Colori (Rainbow), Onda (Wave con velocità e direzione) e Spento.
-- **Ripristino Automatico:** Riapplica automaticamente l'effetto salvato quando la tastiera si risveglia dallo standby.
+- **Effetti Firmware (`0x8071`):** Statico, Respiro (Breathing), Ciclo Colori (Rainbow), Onda (Wave con velocità e 6 direzioni) e Spento.
+- **Ripristino Automatico & Blocco Onboard (`0x8101`):** Disabilita l'override dei profili onboard e riapplica automaticamente l'effetto salvato quando la tastiera si risveglia dallo standby o tenta di tornare al profilo di fabbrica.
 
 ### 🖱️ Razer DeathAdder V3 HyperSpeed
 - Lettura percentuale batteria e stato di ricarica tramite OpenRazer sysfs / D-Bus.
 - Regolazione DPI dinamica (100 – 26.000 DPI con preset rapidi `600`, `800`, `1000`, `1200`, `1600` DPI) e frequenza di polling (`125`, `500`, `1000` Hz).
 
 ### 🎧 Razer BlackShark V2 HyperSpeed
-- Lettura affidabile della percentuale di batteria e stato di ricarica tramite protocollo HID vendor Razer MediaTek (`Usage Page 0xFF14`, Report ID `0x02`, supporto dongle 2.4G `1532:0565` e USB-C `1532:056E`).
+- Scansione multi-interfaccia con lettura affidabile della percentuale di batteria e stato di ricarica tramite protocollo HID vendor Razer MediaTek (`Usage Page 0xFF14`, Report ID `0x02`, dongle 2.4G `1532:0565` e cavo USB-C `1532:056E`).
+- Fallback automatico in modalità **Bluetooth** tramite `upower` / BlueZ e protezione anti-flicker su singoli timeout.
 - Integrazione **PipeWire / WirePlumber** con stato volume/microfono e pulsante rapido per aprire il mixer di sistema.
 
 ---
 
 ## 🚀 Installazione su Arch Linux
 
-### Pacchetto Arch Linux (`PKGBUILD`) — Consigliato
+### Dipendenze
+- **Obbligatorie:** `python`, `python-pyqt6`
+- **Build (`makedepends`):** `cargo`, `python-build`, `python-installer`, `python-wheel`, `python-setuptools`
+- **Opzionali (consigliate):**
+  - `openrazer-daemon` — supporto completo DPI, polling rate e batteria per mouse Razer DeathAdder V3
+  - `wireplumber` — monitoraggio volume e stato microfono PipeWire per le cuffie
+  - `libnotify` — notifiche desktop batteria scarica (con fallback automatico su `busctl`)
+  - `upower` — lettura batteria cuffie in modalità Bluetooth
+
+### Metodo 1: Pacchetto Arch Linux (`PKGBUILD`) — Consigliato
+
+Dalla cartella del repository:
 
 ```bash
 makepkg -si
 ```
 
-Dopo l'installazione, abilita il servizio utente `systemd` per avviare e supervisionare `gear-daemon` automaticamente:
+Dopo l'installazione, abilita e avvia il servizio utente `systemd` così `gear-daemon` parte automaticamente all'accesso:
 
 ```bash
 systemctl --user daemon-reload
 systemctl --user enable --now gear-daemon.service
 ```
 
-> **Nota udev:** Se in passato avevi copiato manualmente `/etc/udev/rules.d/70-gear-manager.rules`, rimuovila così viene usata la regola aggiornata del pacchetto (`/usr/lib/udev/rules.d/70-gear-manager.rules`):
+Per verificare che tutto sia attivo e vedere lo stato delle periferiche:
+
+```bash
+systemctl --user status gear-daemon.service
+gear-ctl status
+```
+
+Per aprire l'interfaccia grafica:
+
+```bash
+gear-gui
+```
+*(oppure cliccando sull'icona nel vassoio di sistema o lanciando **Gear Manager** dal menu applicazioni).*
+
+#### Aggiornamento da una versione precedente
+```bash
+git pull
+makepkg -si
+systemctl --user daemon-reload
+systemctl --user restart gear-daemon.service
+```
+
+> **Migrazione da v2.0.x (solo la prima volta):**
+> Rimuovi eventuali vecchi file manuali che sovrascrivono quelli gestiti dal pacchetto e da `systemd`:
 > ```bash
-> sudo rm -f /etc/udev/rules.d/70-gear-manager.rules && sudo udevadm control --reload-rules && sudo udevadm trigger
+> sudo rm -f /etc/udev/rules.d/70-gear-manager.rules
+> sudo udevadm control --reload-rules && sudo udevadm trigger
+> rm -f ~/.config/autostart/gear-manager.desktop
 > ```
+
+#### Disinstallazione
+```bash
+systemctl --user disable --now gear-daemon.service
+sudo pacman -Rns gear-manager
+```
+
+### Metodo 2: Compilazione ed esecuzione da sorgente (Sviluppo)
+
+```bash
+# 1. Compila il demone e la CLI Rust
+cargo build --release
+
+# 2. Installa/verifica le regole udev (richiede sudo o pkexec)
+./install-udev.sh
+
+# 3. Avvia il demone in background e la GUI
+./target/release/gear-manager daemon &
+python3 -m gear_manager.gui
+```
 
 ---
 
@@ -107,6 +164,11 @@ gear-ctl keyboard off
 ```bash
 gear-ctl mouse dpi 1000
 gear-ctl mouse pollrate 1000
+```
+
+### Log e Diagnostica
+```bash
+journalctl --user -u gear-daemon.service -f
 ```
 
 ---

@@ -3,8 +3,11 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
+*.whl
 dist/
 build/
+.venv/
+venv/
 
 # Rust
 target/
@@ -17,5 +20,11 @@ pkg/
 .MTREE
 .PKGINFO
 
-# User config
+# User config & logs
 .config/
+*.log
+
+# Editor temp files
+*.swp
+*.swo
+*~
